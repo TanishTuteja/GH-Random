@@ -9,10 +9,12 @@ from typing import cast
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
+from app.catalog.discovery_index import DiscoveryIndex
 from app.core.filters import (
     ANY_FILTER_ID,
     LANGUAGE_FILTER_OPTIONS,
     PUSHED_FILTER_OPTIONS,
+    STAR_BUCKETS,
     STAR_FILTER_OPTIONS,
     LanguageOption,
     PushedBucket,
@@ -55,12 +57,33 @@ def find_random_active_repository(
     *,
     now: datetime,
     exclude_github_id: int | None = None,
+    index: DiscoveryIndex | None = None,
 ) -> Repository | None:
     """Choose one matching active repository, preferring not to repeat an excluded one."""
 
     if now.tzinfo is None:
         raise ValueError("The repository-selection timestamp must include a timezone.")
 
+    if index is not None and not session.in_transaction():
+        github_id = None
+        # Take the snapshot inside the lock so waiting readers cannot replay an
+        # older generation. The primary-key lookup sees exactly the same metadata.
+        with index.lock:
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            indexed = index.refresh(session)
+            if indexed:
+                stars = selection.star_bucket
+                github_id = index.choose(
+                    selection.language.github_qualifier,
+                    None if stars.id == ANY_FILTER_ID else STAR_BUCKETS.index(stars),
+                    selection.pushed_bucket,
+                    now.astimezone(timezone.utc),
+                    exclude_github_id,
+                )
+        if indexed:
+            return session.get(Repository, github_id) if github_id is not None else None
+
+    # Existing catalogs use SQL until a successful crawl publishes their first index.
     active_generation = (
         select(CatalogGeneration.id).where(CatalogGeneration.status == "active").scalar_subquery()
     )

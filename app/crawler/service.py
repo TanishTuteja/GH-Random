@@ -12,6 +12,7 @@ from sqlalchemy import delete, insert, literal, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.catalog.discovery_index import publish_index, record_filter_changes
 from app.core.filters import PUSHED_BUCKETS, STAR_BUCKETS, SUPPORTED_LANGUAGES
 from app.crawler.mapper import map_repository_payload
 from app.crawler.planning import (
@@ -461,6 +462,7 @@ class CrawlService:
 
             existing_repositories = self._repositories_by_id(session, github_ids)
             existing_memberships = self._memberships_by_id(session, generation_id, github_ids)
+            record_filter_changes(session, existing_repositories, incoming_repositories)
 
             for incoming in incoming_repositories:
                 existing = existing_repositories.get(incoming.github_id)
@@ -532,6 +534,7 @@ class CrawlService:
             session.flush()
 
             self._prune_expired_catalog_history(session, cutoff=generation_cutoff)
+            publish_index(session, generation_id)
 
             return CrawlSummary(
                 run_id=run_id,

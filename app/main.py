@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app.catalog.discovery_index import DiscoveryIndex
 from app.catalog.random_repository import (
     FilterSelectionError,
     find_random_active_repository,
@@ -62,6 +63,7 @@ def create_app(
     """Create the web application with an optional injectable database for tests."""
 
     runtime_settings = settings or get_settings()
+    discovery_index = DiscoveryIndex()
     owned_engine: Engine | None = None
     if session_factory is None:
         owned_engine = create_engine_from_url(runtime_settings.database_url)
@@ -113,6 +115,7 @@ def create_app(
                         session,
                         selection,
                         now=clock(),
+                        index=discovery_index,
                     )
                 if repository is None:
                     error_message = "No catalogued repository matches these filters."
@@ -159,6 +162,7 @@ def create_app(
                 selection,
                 now=clock(),
                 exclude_github_id=exclude_github_id,
+                index=discovery_index,
             )
 
         if repository is None:
