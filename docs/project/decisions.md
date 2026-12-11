@@ -24,7 +24,7 @@ a GitHub login. Only `/` and `/api/random-repository` are public application
 routes. OpenAPI, documentation, crawler status and filter-management endpoints
 stay disabled. Operators inspect progress with `python -m app.cli status`.
 
-`Any` omits that filter's SQL predicate without changing crawler coverage.
+`Any` includes all values for that filter without changing crawler coverage.
 Pushed-time filters use GitHub `pushed_at`, with exact timestamp comparisons
 locally; GitHub's date-granular search can discover approximate bucket edges.
 The next selection excludes the displayed repository when alternatives exist,
@@ -44,6 +44,19 @@ upserted across generations and may refresh during a staging crawl.
 A new generation copies active memberships and refreshes each rediscovered
 membership's `last_seen` time. Only a fully successful crawl atomically replaces
 the active discovery pool. Failure leaves the prior active membership intact.
+
+The crawler publishes a compact index in `discovery_batches` in the same
+transaction as activation. Each web worker loads it on first discovery and
+keeps packed ID and push-time arrays grouped by language and star bucket.
+Binary search applies the current time bounds. A uniform offset across all
+matching ranges gives each repository the same chance regardless of group size.
+The web worker reads the index and selected row in one repeatable-read snapshot.
+
+Staging pages append filter changes for active members in the transaction
+that updates their metadata. Workers replay those changes in order, including
+after a failed crawl. Publication replaces the batches, so only the current
+generation needs an index. Catalogs upgraded from earlier releases and workers
+with incompatible filter definitions use SQL until the next successful crawl.
 
 At publication, remove staging memberships unseen for three days. Separately,
 delete retired/failed generations created more than seven days earlier, cascading

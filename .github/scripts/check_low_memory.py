@@ -29,8 +29,9 @@ def inside_seed() -> None:
     """Create representative history using SQL, without loading rows into Python."""
     from sqlalchemy import text
 
+    from app.catalog.discovery_index import publish_index
     from app.core.settings import get_settings
-    from app.db.session import create_engine_from_url
+    from app.db.session import create_engine_from_url, create_session_factory
 
     assert os.environ.get("GH_RANDOM_MEMORY_REHEARSAL") == "1"
     engine = create_engine_from_url(get_settings().database_url)
@@ -72,6 +73,10 @@ def inside_seed() -> None:
                 """),
                 {"generation": generation, "count": 55000 if number == 29 else 50000},
             )
+    with create_session_factory(engine).begin() as session:
+        active = session.scalar(text("SELECT id FROM catalog_generations WHERE status='active'"))
+        assert active is not None
+        publish_index(session, active)
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         connection.exec_driver_sql("ANALYZE")
     engine.dispose()
@@ -371,6 +376,14 @@ def check(image: str | None = None) -> None:
                         ],
                     )
                     assert crawl.wait(timeout=600) == 0, "Budgeted full crawl failed"
+                    with build_opener(ProxyHandler({})).open(
+                        Request(
+                            address + "/api/random-repository?language=python",
+                            headers={"Host": "localhost"},
+                        ),
+                        timeout=10,
+                    ) as response:
+                        assert json.load(response)["language"] == "Python"
                 finally:
                     stop.set()
                 for task in requests:
