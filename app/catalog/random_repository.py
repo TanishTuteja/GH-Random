@@ -61,50 +61,44 @@ def find_random_active_repository(
     if now.tzinfo is None:
         raise ValueError("The repository-selection timestamp must include a timezone.")
 
-    statement: Select[Repository] = (
-        select(Repository)
-        .join(GenerationRepository, GenerationRepository.github_id == Repository.github_id)
-        .join(
-            CatalogGeneration,
-            CatalogGeneration.id == GenerationRepository.generation_id,
-        )
-        .where(
-            CatalogGeneration.status == "active",
-        )
+    active_generation = (
+        select(CatalogGeneration.id).where(CatalogGeneration.status == "active").scalar_subquery()
     )
+    candidates = select(GenerationRepository.github_id).where(
+        GenerationRepository.generation_id == active_generation
+    )
+    # The foreign key guarantees a repository for every membership. Only join
+    # repository metadata during selection when a filter uses it.
+    if any(
+        option.id != ANY_FILTER_ID
+        for option in (selection.language, selection.star_bucket, selection.pushed_bucket)
+    ):
+        candidates = candidates.join(
+            Repository, Repository.github_id == GenerationRepository.github_id
+        )
 
     if selection.language.id != ANY_FILTER_ID:
-        statement = statement.where(Repository.language == selection.language.github_qualifier)
-
+        candidates = candidates.where(Repository.language == selection.language.github_qualifier)
     if selection.star_bucket.id != ANY_FILTER_ID:
-        statement = statement.where(
+        candidates = candidates.where(
             Repository.stargazer_count >= selection.star_bucket.minimum_stars
         )
+        if selection.star_bucket.maximum_stars is not None:
+            candidates = candidates.where(
+                Repository.stargazer_count <= selection.star_bucket.maximum_stars
+            )
 
-    if (
-        selection.star_bucket.id != ANY_FILTER_ID
-        and selection.star_bucket.maximum_stars is not None
-    ):
-        statement = statement.where(
-            Repository.stargazer_count <= selection.star_bucket.maximum_stars
-        )
-
-    statement = _apply_pushed_time_filter(
-        statement,
+    candidates = _apply_pushed_time_filter(
+        candidates,
         selection.pushed_bucket,
         now=now.astimezone(timezone.utc),
     )
 
     if exclude_github_id is not None:
-        alternative = session.scalar(
-            statement.where(Repository.github_id != exclude_github_id)
-            .order_by(func.random())
-            .limit(1)
-        )
-        if alternative is not None:
-            return alternative
-
-    return session.scalar(statement.order_by(func.random()).limit(1))
+        # PostgreSQL sorts false before true. The current result ranks last.
+        candidates = candidates.order_by(GenerationRepository.github_id == exclude_github_id)
+    chosen_id = candidates.order_by(func.random()).limit(1).correlate(None).scalar_subquery()
+    return session.scalar(select(Repository).where(Repository.github_id == chosen_id))
 
 
 def _find_language(option_id: str) -> LanguageOption:
@@ -134,11 +128,11 @@ def _find_option(
 
 
 def _apply_pushed_time_filter(
-    statement: Select[Repository],
+    statement: Select[int],
     pushed_bucket: PushedBucket,
     *,
     now: datetime,
-) -> Select[Repository]:
+) -> Select[int]:
     """Apply local timestamp bounds; lower age is exclusive, upper age inclusive."""
 
     if pushed_bucket.maximum_age_days is not None:
