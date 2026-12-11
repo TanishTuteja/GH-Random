@@ -159,8 +159,10 @@ def test_pushed_time_boundaries_are_inclusive_at_the_newer_end(
     assert one_week_to_month.github_id == 2
 
 
+@pytest.mark.parametrize("filtered", [False, True])
 def test_excludes_currently_displayed_repository_when_an_alternative_exists(
     session_factory: sessionmaker[Session],
+    filtered: bool,
 ) -> None:
     with session_factory() as session, session.begin():
         active = CatalogGeneration(status="active", created_at=NOW, activated_at=NOW)
@@ -186,7 +188,7 @@ def test_excludes_currently_displayed_repository_when_an_alternative_exists(
     with session_factory() as session:
         repository = find_random_active_repository(
             session,
-            _selection("pushed-within-week"),
+            _selection("pushed-within-week") if filtered else _any_selection(),
             now=NOW,
             exclude_github_id=1,
         )
@@ -195,8 +197,10 @@ def test_excludes_currently_displayed_repository_when_an_alternative_exists(
     assert repository.github_id == 2
 
 
+@pytest.mark.parametrize("filtered", [False, True])
 def test_returns_the_current_repository_when_it_is_the_only_match(
     session_factory: sessionmaker[Session],
+    filtered: bool,
 ) -> None:
     with session_factory() as session, session.begin():
         active = CatalogGeneration(status="active", created_at=NOW, activated_at=NOW)
@@ -215,7 +219,7 @@ def test_returns_the_current_repository_when_it_is_the_only_match(
     with session_factory() as session:
         repository = find_random_active_repository(
             session,
-            _selection("pushed-within-week"),
+            _selection("pushed-within-week") if filtered else _any_selection(),
             now=NOW,
             exclude_github_id=1,
         )
@@ -248,16 +252,15 @@ def test_any_filters_do_not_limit_the_local_catalog_query(
             )
         )
 
-    selection = resolve_filter_selection(
-        language_id="any",
-        star_bucket_id="any",
-        pushed_bucket_id="any",
-    )
     with session_factory() as session:
-        repository = find_random_active_repository(session, selection, now=NOW)
+        repository = find_random_active_repository(session, _any_selection(), now=NOW)
 
     assert repository is not None
     assert repository.github_id == 1
+
+
+def _any_selection() -> RepositoryFilterSelection:
+    return resolve_filter_selection(language_id="any", star_bucket_id="any", pushed_bucket_id="any")
 
 
 def test_rejects_unknown_filter_identifiers() -> None:
