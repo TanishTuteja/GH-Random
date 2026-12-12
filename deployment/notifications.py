@@ -162,9 +162,8 @@ def hostname(value: object) -> bool:
     )
 
 
-def load_config(path: Path) -> dict[str, Any]:
-    config = read_json(path)
-    require(config.get("format") == 1, "Unsupported alerts configuration")
+def validate_smtp_config(config: dict[str, Any], *, smtp_password: str | None = None) -> None:
+    """Validate and normalize the SMTP settings shared by both monitors."""
     host = config.get("smtp_host")
     require(isinstance(host, str) and bool(host), "SMTP host is required")
     assert isinstance(host, str)
@@ -187,13 +186,53 @@ def load_config(path: Path) -> dict[str, Any]:
     require(isinstance(recipients, list) and 1 <= len(recipients) <= 5, "Use 1–5 alert recipients")
     assert isinstance(recipients, list)
     config["to_addresses"] = [address(value) for value in recipients]
+    config["smtp_timeout_seconds"] = config.get("smtp_timeout_seconds", 10)
+    require(positive(config["smtp_timeout_seconds"], maximum=30), "Invalid SMTP timeout")
+    username = config.get("smtp_username")
+    password_file = config.get("smtp_password_file")
+    require(
+        smtp_password is None or not password_file,
+        "Configure only one SMTP password source",
+    )
+    require(
+        bool(username) == (smtp_password is not None or bool(password_file)),
+        "SMTP username and password must be configured together",
+    )
+    if username:
+        require(
+            isinstance(username, str) and not any(c in username for c in "\r\n"),
+            "Invalid SMTP username",
+        )
+        if smtp_password is not None:
+            require(
+                len(smtp_password) <= 4096 and bool(smtp_password.rstrip("\r\n")),
+                "Invalid SMTP password",
+            )
+        else:
+            require(isinstance(password_file, str), "Invalid SMTP password path")
+            assert isinstance(password_file, str)
+            secret = Path(password_file)
+            private(secret)
+            require(0 < secret.stat().st_size <= 4096, "Invalid SMTP password file")
+            require(
+                bool(secret.read_text(encoding="utf-8").rstrip("\r\n")), "SMTP password is empty"
+            )
+    if config.get("smtp_ca_file"):
+        # Optional explicit trust anchor, never disable hostname/certificate checks.
+        private(Path(config["smtp_ca_file"]))
+    ssl.create_default_context(cafile=config.get("smtp_ca_file"))
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    config = read_json(path)
+    require(config.get("format") == 1, "Unsupported alerts configuration")
+    validate_smtp_config(config)
     for field in ("state_dir", "deployment_state_dir"):
         require(
             isinstance(config.get(field), str) and Path(config[field]).is_absolute(),
             "Invalid state directory",
         )
     for field, default, maximum in (
-        ("smtp_timeout_seconds", 10, 30),
         ("repeat_after_hours", 6, 168),
         ("crawl_max_age_hours", 12, 168),
         ("backup_max_age_hours", 36, 720),
@@ -231,31 +270,17 @@ def load_config(path: Path) -> dict[str, Any]:
             isinstance(config[key], str) and UNIT.fullmatch(config[key]) is not None,
             "Invalid monitored unit",
         )
-    username = config.get("smtp_username")
-    password = config.get("smtp_password_file")
-    require(
-        bool(username) == bool(password),
-        "SMTP username and password file must be configured together",
-    )
-    if username:
-        require(
-            isinstance(username, str) and not any(c in username for c in "\r\n"),
-            "Invalid SMTP username",
-        )
-        require(isinstance(password, str), "Invalid SMTP password path")
-        assert isinstance(password, str)
-        secret = Path(password)
-        private(secret)
-        require(0 < secret.stat().st_size <= 4096, "Invalid SMTP password file")
-        require(bool(secret.read_text(encoding="utf-8").rstrip("\r\n")), "SMTP password is empty")
-    if config.get("smtp_ca_file"):
-        # Optional explicit trust anchor, never disable hostname/certificate checks.
-        private(Path(config["smtp_ca_file"]))
-    ssl.create_default_context(cafile=config.get("smtp_ca_file"))
     return config
 
 
-def send_email(config: dict[str, Any], issue: str, status: str, details: dict[str, str]) -> None:
+def send_email(
+    config: dict[str, Any],
+    issue: str,
+    status: str,
+    details: dict[str, str],
+    *,
+    smtp_password: str | None = None,
+) -> None:
     message = EmailMessage()
     message["From"] = config["from_address"]
     message["To"] = ", ".join(config["to_addresses"])
@@ -278,6 +303,7 @@ def send_email(config: dict[str, Any], issue: str, status: str, details: dict[st
     ]
     message.set_content("\n".join(lines), cte="quoted-printable")
     context = ssl.create_default_context(cafile=config.get("smtp_ca_file"))
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     factory = smtplib.SMTP_SSL if config["smtp_security"] == "ssl" else smtplib.SMTP
     options = {"timeout": config["smtp_timeout_seconds"]}
     if config["smtp_security"] == "ssl":
@@ -288,7 +314,10 @@ def send_email(config: dict[str, Any], issue: str, status: str, details: dict[st
             smtp.starttls(context=context)
             smtp.ehlo()
         if config.get("smtp_username"):
-            password = Path(config["smtp_password_file"]).read_text(encoding="utf-8").rstrip("\r\n")
+            password = smtp_password
+            if password is None:
+                password = Path(config["smtp_password_file"]).read_text(encoding="utf-8")
+            password = password.rstrip("\r\n")
             require(bool(password), "SMTP password is empty")
             smtp.login(config["smtp_username"], password)
         refused = smtp.send_message(message)
@@ -411,6 +440,7 @@ def unit_failure(reporter: Reporter, unit: str) -> None:
 def tls_expiration(host: str, *, port: int = 443, ca_file: str | None = None) -> float:
     """Verified peer/SNI certificate only; parent bounds DNS and the whole probe."""
     context = ssl.create_default_context(cafile=ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     with socket.create_connection((host, port), timeout=5) as connection:
         with context.wrap_socket(connection, server_hostname=host) as secure:
             certificate = secure.getpeercert()

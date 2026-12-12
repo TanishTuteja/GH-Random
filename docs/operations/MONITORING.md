@@ -217,9 +217,9 @@ repository variables or workflow inputs:
   {"smtp_host":"smtp.example.com","smtp_port":465,"smtp_security":"ssl","smtp_username":"private-user","from_address":"alerts@example.com","to_addresses":["operator@example.com"]}
   ```
 
-* `MONITORING_SMTP_PASSWORD`: SMTP password when a username is set. It is placed
-  in a private temporary runner file and removed after the check. Never include
-  password-file paths or passwords inside the JSON secret.
+* `MONITORING_SMTP_PASSWORD`: SMTP password when a username is set. The runner
+  passes it from the workflow environment to SMTP authentication in memory.
+  Keep passwords and password-file paths out of the JSON secret.
 
 Use the same reviewed free SMTP provider as host alerts if suitable; confirm its
 quota and the runner's ability to connect. SMTP acceptance does not establish
