@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import yaml
@@ -452,10 +453,56 @@ def test_probe_requires_real_catalog_result_and_never_follows_page_redirects(mod
         module.probe_site("https://example.com")
 
 
-def test_enabled_monitor_missing_smtp_fails_closed(module, tmp_path, monkeypatch):
+def test_enabled_monitor_missing_smtp_fails_closed(module, monkeypatch):
     monkeypatch.delenv("GH_MONITOR_SMTP_CONFIG", raising=False)
     with pytest.raises(ValueError):
-        module.smtp_from_environment(tmp_path)
+        module.smtp_from_environment()
+
+
+def test_monitor_authenticates_from_environment_without_writing_password(
+    module, api, config, tmp_path, monkeypatch
+):
+    path = tmp_path / "monitor.json"
+    private_json(path, {**config, "repository": api.repository})
+    monkeypatch.setattr(sys, "argv", ["external_monitor.py", "check", "--config", str(path)])
+    monkeypatch.setitem(
+        sys.modules,
+        "github_api",
+        SimpleNamespace(
+            Credential=SimpleNamespace(from_env=lambda repository: object()),
+            GitHubAPI=lambda *args, **kwargs: api,
+        ),
+    )
+    monkeypatch.setattr(module, "checks", lambda *args: ["site"])
+    smtp_config = {
+        "smtp_host": "localhost",
+        "smtp_port": 587,
+        "smtp_security": "starttls",
+        "smtp_username": "fixture-user",
+        "from_address": "alerts@example.com",
+        "to_addresses": ["operator@example.com"],
+    }
+    monkeypatch.setenv("GH_MONITOR_SMTP_CONFIG", json.dumps(smtp_config))
+    monkeypatch.setenv("GH_MONITOR_SMTP_PASSWORD", "fixture-password\n")
+    smtp = MagicMock()
+    smtp.__enter__.return_value = smtp
+    smtp.send_message.return_value = {}
+    monkeypatch.setattr(module.notifications.smtplib, "SMTP", lambda *args, **kwargs: smtp)
+
+    def reject_file_write(*args, **kwargs):
+        pytest.fail("External SMTP preparation attempted to write a file")
+
+    monkeypatch.setattr(Path, "write_text", reject_file_write)
+    monkeypatch.setattr(module.notifications, "atomic_json", reject_file_write)
+    assert module.main() == 1  # The simulated outage is reported by exit status.
+    assert [call[0] for call in smtp.method_calls if call[0] in {"starttls", "login"}] == [
+        "starttls",
+        "login",
+    ]
+    assert smtp.starttls.call_args.kwargs["context"].minimum_version == ssl.TLSVersion.TLSv1_2
+    smtp.login.assert_called_once_with("fixture-user", "fixture-password")
+    smtp.send_message.assert_called_once()
+    assert "fixture-password" not in str(smtp.send_message.call_args.args[0])
 
 
 def test_publisher_requests_only_deployments_permission(module, api, tmp_path, monkeypatch):
@@ -576,6 +623,7 @@ def test_https_probe_real_tls_bounded_response_and_redirect_rejection(
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     context.set_servername_callback(lambda connection, name, context: sni.append(name))
     server.socket = context.wrap_socket(server.socket, server_side=True)

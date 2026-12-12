@@ -12,8 +12,8 @@ import socket
 import ssl
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -505,7 +505,7 @@ def report(api: Any, config: dict[str, Any], failures: list[str], now: int, send
     return True
 
 
-def smtp_from_environment(directory: Path) -> dict[str, Any]:
+def smtp_from_environment() -> tuple[dict[str, Any], str | None]:
     raw = os.environ.get("GH_MONITOR_SMTP_CONFIG", "")
     require(
         bool(raw) and len(raw) <= 16384, "Enabled monitoring requires private SMTP configuration"
@@ -522,21 +522,11 @@ def smtp_from_environment(directory: Path) -> dict[str, Any]:
         "smtp_timeout_seconds",
     }
     require(not set(value) - allowed, "Unexpected external SMTP field")
-    value.update(
-        format=1,
-        state_dir=str(directory / "alerts"),
-        deployment_state_dir=str(directory / "deployments"),
+    password = (
+        os.environ.get("GH_MONITOR_SMTP_PASSWORD", "") if value.get("smtp_username") else None
     )
-    if value.get("smtp_username"):
-        password = os.environ.get("GH_MONITOR_SMTP_PASSWORD", "")
-        require(bool(password) and len(password) <= 4096, "External SMTP password is required")
-        path = directory / "smtp-password"
-        path.write_text(password, encoding="utf-8")
-        path.chmod(0o600)
-        value["smtp_password_file"] = str(path)
-    path = directory / "smtp.json"
-    notifications.atomic_json(path, value)
-    return notifications.load_config(path)
+    notifications.validate_smtp_config(value, smtp_password=password)
+    return value, password
 
 
 def main() -> int:
@@ -600,9 +590,9 @@ def main() -> int:
             require(integer(config.get("issue_number")), "A durable monitoring issue is required")
             public_origin(config["origin"])
             failures = checks(api, config, now)
-            with tempfile.TemporaryDirectory(prefix="gh-random-monitor-") as temporary:
-                config["smtp"] = smtp_from_environment(Path(temporary))
-                report(api, config, failures, now, notifications.send_email)
+            config["smtp"], password = smtp_from_environment()
+            sender = partial(notifications.send_email, smtp_password=password)
+            report(api, config, failures, now, sender)
             print("External monitor: " + (", ".join(failures) if failures else "healthy"))
             return 1 if failures else 0
         return 0
