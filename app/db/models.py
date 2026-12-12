@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     text,
@@ -122,5 +123,18 @@ class GenerationRepository(Base):
     github_id: Mapped[int] = mapped_column(
         ForeignKey("repositories.github_id", ondelete="CASCADE"),
         primary_key=True,
+        index=True,
     )
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DiscoveryBatch(Base):
+    """A published index or subsequent filter changes for the active generation."""
+
+    __tablename__ = "discovery_batches"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    generation_id: Mapped[int] = mapped_column(
+        ForeignKey("catalog_generations.id", ondelete="CASCADE"),
+    )
+    data: Mapped[bytes] = mapped_column(LargeBinary)

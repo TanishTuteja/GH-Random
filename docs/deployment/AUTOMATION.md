@@ -117,10 +117,10 @@ deployment/notifications.py
 Verify archive attestation **before** extracting or executing it, e.g.:
 
 ```bash
-gh attestation verify gh-random-v0.1.0-deployment.tar.gz \
+gh attestation verify gh-random-v0.1.1-deployment.tar.gz \
   --repo TanishTuteja/GH-Random \
   --signer-workflow TanishTuteja/GH-Random/.github/workflows/release.yaml \
-  --source-ref refs/tags/v0.1.0 --source-digest VERIFIED_COMMIT \
+  --source-ref refs/tags/v0.1.1 --source-digest VERIFIED_COMMIT \
   --signer-digest VERIFIED_COMMIT --deny-self-hosted-runners
 ```
 
@@ -138,6 +138,60 @@ using a user's stored credentials. Root Docker access is host-root authority;
 the unit's filesystem restrictions are defense in depth, not a Docker sandbox.
 Atomic Compose configuration replacement needs write access to its private
 parent directory, not just the existing file inode.
+
+### Compatibility override for v0.1.1
+
+The v0.1.1 puller unit omitted `/var/lib/gh-random/alerts` from its writable
+paths. Under `ProtectSystem=strict`, even an idle successful poll cannot acquire
+the recovery notifier's alert lock. The separate failure-email handler can send
+an alert, so receiving that email does not imply the puller can update alert
+state. New unit installations include the missing path.
+
+For the immutable v0.1.1 release, install this operator override instead of
+editing the signed archive's files. Run unchanged on the VM while the puller
+timer is stopped, with no active deployment:
+
+```sh
+sudo install -d -o root -g root -m 0755 /etc/systemd/system/gh-random-pull.service.d
+printf '[Service]\nReadWritePaths=/var/lib/gh-random/alerts\n' | \
+  sudo tee /etc/systemd/system/gh-random-pull.service.d/alert-state.conf >/dev/null
+sudo chmod 0644 /etc/systemd/system/gh-random-pull.service.d/alert-state.conf
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/gh-random-pull.service
+```
+
+`ReadWritePaths` is additive: do not insert an empty assignment that clears the
+existing deployment paths. Keep `ProtectSystem=strict` enabled. Validate one
+idle service poll and recovery-email delivery before re-enabling its timer or
+dispatching the first deployment. Keep the override until a future reviewed
+unit installation includes this path; no replacement image is needed solely
+for this host-unit correction.
+
+The v0.1.1 bootstrap's `deployment/github_api.py` also sends the release-asset
+media type for Actions artifact ZIP downloads, which GitHub rejects with HTTP
+415. Actions artifact downloads must use `application/vnd.github+json`; binary
+release-asset downloads still require `application/octet-stream`. Upgrade only
+the installed `/opt/gh-random-automation/deployment/github_api.py` from a reviewed,
+verified signed fix commit, checking its expected SHA-256 before installation.
+Do not alter the immutable v0.1.1 release directory or image, change App
+permissions, or bypass artifact digest/source/approval verification. Keep the
+timer stopped for the upgrade and test authenticated downloads of both the
+approval ZIP and release archive before submitting a fresh deployment request.
+Requests expire after 30 minutes; never extend that window to revive an old
+approval.
+
+The v0.1.1 attestation helper likewise depended on CLI configuration/cache paths
+under the home directory hidden by `ProtectHome=true`: its environment filter
+removed the unit's `GH_CONFIG_DIR`. Upgrade the separately installed
+`/opt/gh-random-automation/deployment/attestations.py` from the reviewed signed
+fix commit with a checked file checksum. The corrected helper creates fresh
+private temporary GH/XDG configuration, cache, data and state directories for
+the CLI, cleans them after success or failure, and continues removing caller
+credential/debug/trust overrides. Do not enable home-directory access, use a
+personal CLI login, persist the App token, or weaken signature verification to
+work around this. Verify both archive and image with the actual service
+filesystem restrictions before submitting another fresh request. Keep failed
+pre-claim staging directories for diagnosis; a fresh request uses its own path.
 
 ## Deploy, observe, recover
 

@@ -13,6 +13,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.catalog.discovery_index import DiscoveryIndex
+from app.catalog.random_repository import find_random_active_repository, resolve_filter_selection
 from app.core.filters import PUSHED_BUCKETS, STAR_BUCKETS, SUPPORTED_LANGUAGES
 from app.crawler.planning import CrawlSearchWorkItem
 from app.crawler.service import CrawlService
@@ -456,6 +458,51 @@ def test_failed_crawl_keeps_prior_active_generation(
     assert failed_run is not None
     assert failed_run.error_message == "GitHub is unavailable"
     assert [membership.github_id for membership in active_memberships] == [1]
+
+
+def test_discovery_follows_committed_changes_failure_and_publication(
+    session_factory: sessionmaker[Session],
+) -> None:
+    cache = DiscoveryIndex()
+
+    def pick(language: str, stars: str = "any", index: DiscoveryIndex = cache) -> int | None:
+        selection = resolve_filter_selection(
+            language_id=language,
+            star_bucket_id=stars,
+            pushed_bucket_id="any",
+        )
+        with session_factory() as session:
+            result = find_random_active_repository(session, selection, now=STARTED_AT, index=index)
+            return result.github_id if result else None
+
+    assert pick("any") is None
+    _service(
+        session_factory,
+        FakeRepositorySearcher([_page(_payload(1))]),
+        STARTED_AT,
+    ).run_full_crawl()
+    assert pick("python") == 1
+    changed = dict(_payload(1), language="Go", stargazers_count=101, pushed_at=None)
+    failing = FakeRepositorySearcher(
+        [
+            _page(changed, _payload(2), total_count=101),
+            RuntimeError("search unavailable"),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="search unavailable"):
+        _service(session_factory, failing, STARTED_AT + timedelta(hours=1)).run_full_crawl()
+    assert pick("python") is None
+    assert pick("go", "0-100") is None
+    assert pick("go", "101-1k") == 1
+    assert pick("go", index=DiscoveryIndex()) == 1
+
+    _service(
+        session_factory,
+        FakeRepositorySearcher([_page(_payload(3))]),
+        STARTED_AT + timedelta(days=4),
+    ).run_full_crawl()
+    assert pick("go") is None
+    assert pick("any") == 3
 
 
 def test_next_normal_crawl_starts_after_a_failed_crawl(

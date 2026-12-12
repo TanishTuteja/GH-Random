@@ -1,9 +1,9 @@
 # Encrypted backups and recovery
 
-This tooling is implemented and rehearsed with disposable PostgreSQL and real
-age encryption. It does not create OCI resources, grant IAM permissions, enable
-timers, generate production recovery keys, or certify live off-site recovery.
-Those remain deployment acceptance tasks for the operator.
+Configuration, retention and recovery procedures for encrypted PostgreSQL
+backups. Dated production backup/restore evidence is in the
+[operations record](OPERATIONS.md#live-acceptance--2026-10-28); unfinished work
+and the parked recovery-key copy are tracked in [TODO.md](../project/TODO.md).
 
 ## Policy and trust
 
@@ -25,6 +25,12 @@ Those remain deployment acceptance tasks for the operator.
   that can expire every recovery copy during a long backup outage.** Use an
   independently supervised retention process or preserve a protected recovery
   tier before enabling remote expiration. Test any retention rule explicitly.
+- Review remote usage monthly and after major catalog growth. Confirm
+  tenancy-wide quotas, including other buckets/versions, against the
+  [Always Free documentation](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm).
+  Review exact receipts and preserve at least two known-good off-site copies
+  before any separately approved pruning; a new upload alone does not establish
+  that an older recovery copy is safe to discard.
 - A backup unit is limited to 40 minutes plus a 90-second shutdown budget. Each
   transfer/encryption command defaults to 900 seconds; uploads default to a
   512 MiB ceiling (configurable up to 2 GiB). Review these against measured data
@@ -42,6 +48,30 @@ Encryption uses official age, not custom cryptography. Ciphertext authentication
 detects corruption, but **does not identify the sender**: someone with a public
 recipient can create a different archive. Trust the source/storage account and
 verify the expected checksum; `--trust-backup` is an explicit recovery decision.
+
+## Private configuration recovery
+
+Database archives intentionally exclude credentials and host configuration.
+Keep a separate age-encrypted snapshot of the root-private `/etc/gh-random`
+files, including the GitHub App keys, SMTP secret, database credentials and
+deployment/monitor settings. The age recovery identity stays off the VM.
+
+The manually verified configuration package uses format
+`gh-random-private-config-v1`: a tar containing regular files beneath
+`gh-random-config/` and `recovery-manifest.json` with member sizes/checksums.
+Snapshot only bounded, root-owned private regular files; reject links and private
+age identities. Encrypt before writing an archive to disk. Retain ciphertext
+and trusted checksum receipts outside the VM, in private recovery storage and
+the private bucket's separate `gh-random/config-recovery/` prefix.
+
+Before restoration, verify the trusted ciphertext SHA-256, age authentication,
+member allowlist and every manifest checksum in a private offline environment.
+Restore only the expected regular files into a fresh root-owned mode-0700
+configuration directory, with files mode 0600. Do not use the PostgreSQL archive
+unpacker for this separate format or blindly extract an unverified tar as root.
+Refresh this snapshot after credential/configuration changes; verify the new
+independent copy before retiring one needed for recovery. No configuration
+snapshot schedule or automatic remote pruning has been installed.
 
 ## Install and configure (manual VM work)
 
@@ -152,7 +182,7 @@ existing safe restore tool with that directory and a **new** target database:
 
 ```sh
 python3 deployment/database_backup.py --env-file /etc/gh-random/compose.env \
-  --compose-file /opt/gh-random/releases/v0.1.0/compose.production.yaml \
+  --compose-file /opt/gh-random/releases/v0.1.1/compose.production.yaml \
   restore --backup /private/recovery/unsealed/gh-random-TIMESTAMP-ID \
   --target-database gh_random_restore_rehearsal --trust-backup
 ```
@@ -163,10 +193,7 @@ cutover. Restore GitHub App/SMTP credentials and DNS/host policy from their
 separate recovery records; database archives intentionally do not contain them.
 Do not leave the offline private identity on the normal production VM afterwards.
 
-Local and native CI rehearse the actual encryption, restore into a separate
-PostgreSQL database, and restored page/API discovery. Native systemd CI also runs
-a failing backup timer followed by a normal successful slot using a **local fake
-object store**, validates failure/recovery email, and decrypts copied-back bytes
-with the private identity hidden from the backup unit. That proves the code path,
-not OCI credentials, service limits, bucket immutability or real VM-loss recovery.
-Perform and time the live off-site/VM-loss rehearsal before relying on this plan.
+CI uses disposable databases, real encryption and a fake object store to
+exercise restore, failure/retry and cleanup. Full replacement-host recovery
+requires a separate rehearsal with an actual off-site archive, private
+configuration and measured recovery time; follow [OPERATIONS.md](OPERATIONS.md#complete-vm-loss-or-replacement).

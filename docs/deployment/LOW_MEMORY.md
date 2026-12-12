@@ -2,9 +2,9 @@
 
 The current target is the provisioned `VM.Standard.E2.1.Micro`: AMD64, about
 952 MiB RAM and a 100 GB boot volume. This replaces the proposed Ampere host
-because A1 capacity was unavailable in Hyderabad. Published `v0.1.0` is ARM64
-only; **do not deploy that image on this host**. Wait for a newly signed AMD64
-release and its matching deployment bundle. Never rebuild or replace v0.1.0.
+because A1 capacity was unavailable in Hyderabad. Use the verified AMD64
+`v0.1.1` release and matching bundle in [SETUP.md](SETUP.md).
+Published `v0.1.0` is ARM64-only and predates the CA trust fix; do not deploy it.
 
 ## Configuration
 
@@ -13,17 +13,24 @@ The production Compose defaults and `compose.env.example` now use:
 | Service | Memory ceiling | Notes |
 | --- | --- | --- |
 | PostgreSQL | 256 MiB | 64 MB shared buffers, 32 connections |
-| Web | 128 MiB | One Uvicorn worker |
+| Web | 192 MiB | One Uvicorn worker |
 | Crawler | 192 MiB | One scheduled crawl; five-second GitHub pacing |
 | Migration | 128 MiB | One-shot process under the deployment lock |
 | Caddy | 64 MiB | Public proxy; no pgAdmin on this small host |
 
 These are hard limits, not reserved RAM. The normal web/database/proxy/crawler
-ceilings total 640 MiB; deployment and crawler coordinators also consume host
+ceilings total 704 MiB; deployment and crawler coordinators also consume host
 memory outside these containers. Migrations and managed crawls do not overlap.
 The backup lock serializes managed database backups against crawls/deployments;
 public requests continue. Do not build images on this VM or run development
 tools, parallel restores, pgAdmin, or extra web workers here.
+
+A live OOM at the earlier 128 MiB web ceiling led to the 192 MiB setting; see
+the [acceptance record](../operations/OPERATIONS.md#live-acceptance--2026-10-28). For a new
+installation using the immutable `v0.1.1` bundle, explicitly set `WEB_MEMORY=192m`
+in the private Compose env file: its original template predates this correction.
+Recreate only web to apply that setting on an existing host. Keep the published
+bundle/image unchanged and retain the shared 768 MiB rehearsal budget.
 
 `WEB_WORKERS` and the existing `*_MEMORY`/`*_CPUS` settings live in the private
 Compose env file. PostgreSQL tuning is configurable there through
@@ -46,33 +53,26 @@ memory. The exact published image must pass the same rehearsal before release
 assets are attached. This checks actual memory enforcement rather than adding
 up individual limits. Each rehearsal creates and removes only its own resources.
 The fixture has 50,000 active repositories, 28 retained snapshots and one expired
-snapshot (1,450,001 memberships initially). All 200 filter combinations run;
+snapshot (1,455,000 memberships initially). The expired snapshot also owns
+5,000 otherwise unreferenced repositories, exercising bulk orphan deletion.
+All 200 filter combinations run;
 each synthetic search returns one page, refreshing 20,000 repositories. This
 does not cover the maximum ten-page result set or a larger future catalog.
 
 A cgroup on a faster CI machine does not reproduce the micro VM's shared CPU,
 disk, kernel, Docker daemon, Oracle agent or real repository sizes. Synthetic
 search responses do not establish live GitHub throughput, and a short test
-does not establish multi-day capacity. A failed test blocks release; a passing
-test is followed by the live acceptance below, not a claim of unlimited capacity.
+does not establish multi-day capacity. A failed test blocks release; live
+acceptance and continuing measurements are recorded in [OPERATIONS.md](../operations/OPERATIONS.md).
 
-## Before public launch
+## Capacity checks
 
-1. Patch Ubuntu and install Docker/Compose; verify the release reports
-   `linux/amd64`. Pull the immutable image; build elsewhere.
-2. Optionally add a 1 GiB swap file as a host emergency margin after checking
-   existing swap and disk. Do this once, not blindly on every deploy. Swap does
-   not increase the container memory ceilings and is not a substitute for RAM.
-3. Start the verified bundle using the documented deployment procedure, then
-   run the first supervised full crawl while watching host and container memory.
-4. Verify discovery during the crawl, six-hour scheduling, the three-day rolling
-   catalog and seven-day generation retention, a complete encrypted backup and
-   off-site read-back, alerts, and a tested restore on a separate disposable host
-   or during a deliberate maintenance window. Do not run an extra restore stack
-   beside the production stack on this VM.
-5. Check after reboot and after several days of retained generations. Record
-   peak usage, swap activity, request latency, crawl duration and OOM counters.
-   The micro's CPU allowance can make a memory-safe job too slow for its window.
+Use [SETUP.md](SETUP.md) for clean-host installation and
+[OPERATIONS.md](../operations/OPERATIONS.md) for maintenance/recovery. During full crawls and
+backups, measure peak usage, swap activity, request latency, crawl duration and
+OOM counters. Repeat after reboot and several days of retained generations;
+the micro's CPU allowance can make a memory-safe job too slow for its window.
+Track unfinished observations in [TODO.md](../project/TODO.md).
 
 Read-only observations over Bastion:
 

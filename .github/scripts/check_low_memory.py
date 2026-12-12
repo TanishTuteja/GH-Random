@@ -29,8 +29,9 @@ def inside_seed() -> None:
     """Create representative history using SQL, without loading rows into Python."""
     from sqlalchemy import text
 
+    from app.catalog.discovery_index import publish_index
     from app.core.settings import get_settings
-    from app.db.session import create_engine_from_url
+    from app.db.session import create_engine_from_url, create_session_factory
 
     assert os.environ.get("GH_RANDOM_MEMORY_REHEARSAL") == "1"
     engine = create_engine_from_url(get_settings().database_url)
@@ -48,7 +49,7 @@ def inside_seed() -> None:
                        'Python', n % 10000, 1, 0, false, false, now(), now(), now(),
                        '["rehearsal"]'::json, now() - interval '1 day',
                        now() - interval '1 day'
-                FROM generate_series(1, 50001) AS n
+                FROM generate_series(1, 55000) AS n
             """)
         )
         for number in range(1, 30):
@@ -70,12 +71,16 @@ def inside_seed() -> None:
                     SELECT :generation, n, now() - interval '1 day'
                     FROM generate_series(1, :count) AS n
                 """),
-                {"generation": generation, "count": 50001 if number == 29 else 50000},
+                {"generation": generation, "count": 55000 if number == 29 else 50000},
             )
+    with create_session_factory(engine).begin() as session:
+        active = session.scalar(text("SELECT id FROM catalog_generations WHERE status='active'"))
+        assert active is not None
+        publish_index(session, active)
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         connection.exec_driver_sql("ANALYZE")
     engine.dispose()
-    print("Seeded 50,000 active repositories, 28 retained snapshots and expired history.")
+    print("Seeded 50,000 active repositories, 28 retained snapshots and 5,000 expired orphans.")
 
 
 def inside_crawl() -> None:
@@ -371,6 +376,14 @@ def check(image: str | None = None) -> None:
                         ],
                     )
                     assert crawl.wait(timeout=600) == 0, "Budgeted full crawl failed"
+                    with build_opener(ProxyHandler({})).open(
+                        Request(
+                            address + "/api/random-repository?language=python",
+                            headers={"Host": "localhost"},
+                        ),
+                        timeout=10,
+                    ) as response:
+                        assert json.load(response)["language"] == "Python"
                 finally:
                     stop.set()
                 for task in requests:
@@ -396,9 +409,10 @@ def check(image: str | None = None) -> None:
                         "http_max_seconds": round(max(latencies), 3),
                         "memory_events": events,
                         "active_repositories": 50000,
-                        "initial_memberships": 1450001,
+                        "initial_memberships": 1455000,
                         "crawl_combinations": 200,
                         "synthetic_repositories_refreshed": 20000,
+                        "expired_orphans_removed": 5000,
                     }
                 ),
                 flush=True,
